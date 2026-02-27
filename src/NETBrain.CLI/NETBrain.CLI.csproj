@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>diana</ToolCommandName>
+    <PackageId>NETBrain.CLI</PackageId>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Spectre.Console" Version="0.48.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="8.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\NETBrain.Core\NETBrain.Core.csproj" />
+    <ProjectReference Include="..\NETBrain.Tools\NETBrain.Tools.csproj" />
+    <ProjectReference Include="..\NETBrain.VectorDB\NETBrain.VectorDB.csproj" />
+    <ProjectReference Include="..\NETBrain.LLM\NETBrain.LLM.csproj" />
+    <ProjectReference Include="..\NETBrain.Interactive\NETBrain.Interactive.csproj" />
+  </ItemGroup>
+</Project>

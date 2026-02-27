@@ -1,0 +1,44 @@
+# NETBrain config (API keys)
+.netbrain/config.json
+appsettings.Development.json
+
+# .NET
+bin/
+obj/
+out/
+publish/
+nupkg/
+
+# IDE
+.vs/
+.vscode/
+*.user
+
+# Tests
+TestResults/
+coverage/
+
+# Logs
+*.log
+
+# SQLite databases
+*.db
+
+# Onboarding state
+.netbrain/onboarding.json
+
+# ONNX models
+.netbrain/models/
+
+# Node modules (any level)
+**/node_modules/
+**/dist/
+
+# Script artifacts
+*.ps1
+
+publish-*/
+publish-*-dist/
+app/publish*/
+*.exe
+!src/

@@ -1,0 +1,18 @@
+# Force LF line endings for shell scripts (critical for Mac/Linux)
+*.sh text eol=lf
+install.sh text eol=lf
+
+# Windows scripts keep CRLF
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Source code - auto
+*.cs text=auto
+*.csproj text=auto
+*.sln text=auto
+*.json text=auto
+*.xml text=auto
+*.md text=auto
+*.yml text=auto
+*.yaml text=auto

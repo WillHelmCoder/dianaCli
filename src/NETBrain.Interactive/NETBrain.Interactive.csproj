@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Spectre.Console" Version="0.48.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.0" />
+    <PackageReference Include="Spectre.Console.ImageSharp" Version="0.48.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Embedded resources (primary) -->
+    <EmbeddedResource Include="Localization\strings.en.json">
+      <LogicalName>NETBrain.Interactive.Localization.strings.en.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Localization\strings.es.json">
+      <LogicalName>NETBrain.Interactive.Localization.strings.es.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Localization\strings.pt.json">
+      <LogicalName>NETBrain.Interactive.Localization.strings.pt.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Onboarding\Legal\privacy_policy.md">
+      <LogicalName>NETBrain.Interactive.Onboarding.Legal.privacy_policy.md</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Onboarding\Legal\terms_and_conditions.md">
+      <LogicalName>NETBrain.Interactive.Onboarding.Legal.terms_and_conditions.md</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Onboarding\diana.png">
+      <LogicalName>NETBrain.Interactive.Onboarding.diana.png</LogicalName>
+    </EmbeddedResource>
+    <!-- Also copy to output as fallback for global tool installs -->
+    <None Include="Localization\strings.*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Onboarding\Legal\*.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\NETBrain.Core\NETBrain.Core.csproj" />
+    <ProjectReference Include="..\NETBrain.Tools\NETBrain.Tools.csproj" />
+    <ProjectReference Include="..\NETBrain.VectorDB\NETBrain.VectorDB.csproj" />
+    <ProjectReference Include="..\NETBrain.LLM\NETBrain.LLM.csproj" />
+  </ItemGroup>
+</Project>
