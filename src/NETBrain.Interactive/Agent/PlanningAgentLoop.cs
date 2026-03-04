@@ -302,25 +302,40 @@ public class PlanningAgentLoop
     }
 
     /// <summary>
-    /// Sliding window compression: keeps last 10 messages full, summarizes older ones to 1 line.
+    /// Smart sliding window compression. Keeps last 16 messages full.
+    /// read_file results keep 500 char preview; write/command results compress to status only.
     /// </summary>
     private void CompressHistory()
     {
-        var keepRecent = Math.Min(10, _history.Count);
+        var keepRecent = Math.Min(16, _history.Count);
         var compressUpTo = _history.Count - keepRecent;
         if (compressUpTo <= 0) return;
 
         for (int i = 0; i < compressUpTo; i++)
         {
             var msg = _history[i];
-            if (msg.Role == "tool" && msg.Content?.Length > 100)
+            if (msg.Role == "tool" && msg.Content?.Length > 300)
             {
-                var success = !msg.Content.StartsWith("ERROR");
-                msg.Content = $"[{msg.Name ?? "tool"}: {(success ? "OK" : "FAILED")}]";
+                var toolName = msg.Name ?? "tool";
+                var isError = msg.Content.StartsWith("ERROR");
+
+                msg.Content = toolName switch
+                {
+                    "read_file" or "search_code" or "search_knowledge" =>
+                        msg.Content.Length > 500
+                            ? msg.Content[..500] + $"\n… [{msg.Content.Length - 500} chars trimmed]"
+                            : msg.Content,
+                    "write_file" or "edit_file" or "insert_at_line" or "find_and_replace"
+                        or "delete_lines" or "append_to_file" =>
+                        isError ? $"[{toolName}: FAILED] {msg.Content[..Math.Min(200, msg.Content.Length)]}" : $"[{toolName}: OK]",
+                    "run_command" or "dotnet_build" or "dotnet_test" =>
+                        isError ? $"[{toolName}: FAILED] {msg.Content[..Math.Min(300, msg.Content.Length)]}" : $"[{toolName}: OK]",
+                    _ => msg.Content.Length > 300 ? msg.Content[..300] + "…" : msg.Content
+                };
             }
-            else if (msg.Role == "assistant" && msg.Content?.Length > 200)
+            else if (msg.Role == "assistant" && msg.Content?.Length > 300)
             {
-                msg.Content = msg.Content[..200] + "…";
+                msg.Content = msg.Content[..300] + "…";
             }
         }
     }

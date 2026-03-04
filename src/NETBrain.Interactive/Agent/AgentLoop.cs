@@ -374,14 +374,16 @@ public class AgentLoop
     public void ClearHistory() => _conversationHistory.Clear();
 
     /// <summary>
-    /// Aggressively compresses conversation history using a sliding window.
-    /// Recent messages (last keepRecent) stay full; older messages get summarized to 1 line.
-    /// This runs EVERY iteration to keep input tokens under control.
+    /// Smart sliding window compression. Keeps last 16 messages full.
+    /// For older messages, compresses based on tool type:
+    /// - read_file: keeps first 500 chars (structure matters for context)
+    /// - write_file/edit_file: compressed to "[wrote path: OK]" (LLM already knows what it wrote)
+    /// - run_command/dotnet_build: compressed to success/fail + errors only
+    /// - assistant: trimmed to 300 chars
     /// </summary>
     private void CompressHistory(int maxChars)
     {
-        // Always compress old messages regardless of total size (sliding window)
-        var keepRecentCount = Math.Min(10, _conversationHistory.Count);
+        var keepRecentCount = Math.Min(16, _conversationHistory.Count);
         var compressUpTo = _conversationHistory.Count - keepRecentCount;
 
         if (compressUpTo <= 0) return;
@@ -392,15 +394,37 @@ public class AgentLoop
         {
             var msg = _conversationHistory[i];
 
-            if (msg.Role == "tool" && msg.Content?.Length > 100)
+            if (msg.Role == "tool" && msg.Content?.Length > 300)
             {
                 var toolName = msg.Name ?? "tool";
-                var success = !msg.Content.StartsWith("ERROR");
-                msg.Content = $"[{toolName}: {(success ? "OK" : "FAILED")}]";
+                var isError = msg.Content.StartsWith("ERROR");
+
+                msg.Content = toolName switch
+                {
+                    // Keep file content preview (LLM needs to remember what it read)
+                    "read_file" or "search_code" or "search_knowledge" =>
+                        msg.Content.Length > 500
+                            ? msg.Content[..500] + $"\n… [{msg.Content.Length - 500} chars trimmed]"
+                            : msg.Content,
+
+                    // LLM already knows what it wrote — just confirm
+                    "write_file" or "edit_file" or "insert_at_line" or "find_and_replace"
+                        or "delete_lines" or "append_to_file" =>
+                        isError ? $"[{toolName}: FAILED] {msg.Content[..Math.Min(200, msg.Content.Length)]}" : $"[{toolName}: OK]",
+
+                    // Commands: keep errors, compress success
+                    "run_command" or "dotnet_build" or "dotnet_test" =>
+                        isError ? $"[{toolName}: FAILED] {msg.Content[..Math.Min(300, msg.Content.Length)]}" : $"[{toolName}: OK]",
+
+                    // Everything else: moderate trim
+                    _ => msg.Content.Length > 300
+                        ? msg.Content[..300] + "…"
+                        : msg.Content
+                };
             }
-            else if (msg.Role == "assistant" && msg.Content?.Length > 200)
+            else if (msg.Role == "assistant" && msg.Content?.Length > 300)
             {
-                msg.Content = msg.Content[..200] + "…";
+                msg.Content = msg.Content[..300] + "…";
             }
         }
 
