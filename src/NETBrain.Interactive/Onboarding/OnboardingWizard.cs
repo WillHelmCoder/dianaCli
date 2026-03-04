@@ -113,19 +113,20 @@ public static class OnboardingWizard
                     ? ValidationResult.Success()
                     : ValidationResult.Error("[red]API key cannot be empty[/]")));
 
-        var model = provider switch
+        var (model, analysisModel) = provider switch
         {
-            "Kimi" => "kimi-latest",
-            "OpenAI" => "gpt-4",
-            "Claude" => "claude-sonnet-4-6",
-            _ => "gpt-4"
+            "Kimi" => ("kimi-k2-turbo-preview", "kimi-k2-thinking"),
+            "OpenAI" => ("gpt-4o", "o3"),
+            "Claude" => ("claude-sonnet-4-6", "claude-opus-4-6"),
+            _ => ("gpt-4o", "o3")
         };
 
         var llmConfig = new LLMConfig
         {
             Provider = provider,
             ApiKey = apiKey,
-            Model = model
+            Model = model,
+            AnalysisModel = analysisModel
         };
 
         // Save LLM config globally (~/.netbrain/config.json)

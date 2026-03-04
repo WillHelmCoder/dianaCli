@@ -29,6 +29,27 @@ public static class ToolDefinitionFactory
         ToolsByName.TryGetValue(name, out var tool) ? tool : null;
 
     /// <summary>
+    /// Gets read-only tools (for exploration/planning phases).
+    /// </summary>
+    public static IReadOnlyList<ToolDefinition> GetReadOnlyTools() =>
+        AllTools.Where(t => ReadOnlyToolNames.Contains(t.Name)).ToList();
+
+    /// <summary>
+    /// Gets execution tools: all read + write tools, excluding rarely-used tools in execution phase
+    /// (get_index_stats, search_knowledge).
+    /// </summary>
+    public static IReadOnlyList<ToolDefinition> GetExecutionTools() =>
+        AllTools.Where(t => !ExecutionExcludedTools.Contains(t.Name)).ToList();
+
+    /// <summary>
+    /// Gets all tools, optionally including git write tools.
+    /// By default excludes git_commit to prevent auto-commits.
+    /// Pass includeGitWrite=true only when the user explicitly requests git operations.
+    /// </summary>
+    public static IReadOnlyList<ToolDefinition> GetInteractiveTools(bool includeGitWrite = false) =>
+        AllTools.Where(t => includeGitWrite || !GitWriteTools.Contains(t.Name)).ToList();
+
+    /// <summary>
     /// Gets tools that are safe to execute in parallel (read-only operations).
     /// </summary>
     public static IReadOnlySet<string> GetParallelSafeTools() => ParallelSafeTools;
@@ -37,6 +58,25 @@ public static class ToolDefinitionFactory
     /// Gets tools that require user confirmation before execution (write operations).
     /// </summary>
     public static IReadOnlySet<string> GetConfirmableTools() => ConfirmableTools;
+
+    // Read-only tool names (exploration/planning phases)
+    private static readonly HashSet<string> ReadOnlyToolNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "read_file", "list_directory", "search_code", "search_knowledge", "analyze_project", "get_index_stats",
+        "git_status", "git_diff", "web_search", "web_fetch"
+    };
+
+    // Tools excluded from execution phase (rarely useful during execution, or require explicit user request)
+    private static readonly HashSet<string> ExecutionExcludedTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "get_index_stats", "search_knowledge", "git_commit"
+    };
+
+    // Git tools only shown when user explicitly requests git operations
+    private static readonly HashSet<string> GitWriteTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "git_commit"
+    };
 
     // Tool names that can safely run in parallel (read-only)
     private static readonly HashSet<string> ParallelSafeTools = new(StringComparer.OrdinalIgnoreCase)
@@ -66,10 +106,10 @@ public static class ToolDefinitionFactory
                 ("path", "string", "Path to .csproj or .sln"),
                 ("configuration", "string", "Debug or Release")),
 
-            CreateTool("dotnet_test", "Run .NET tests and get structured results (passed/failed/skipped counts and failure details)",
-                ("path", "string", "Path to .csproj, .sln, or test project"),
+            CreateTool("dotnet_test", "Run .NET tests with structured pass/fail results",
+                ("path", "string", "Path to .csproj or .sln"),
                 ("configuration", "string", "Debug or Release"),
-                ("filter", "string", "Test filter expression (e.g. 'FullyQualifiedName~MyTest')")),
+                ("filter", "string", "Test filter expression")),
 
             // File Operations
             CreateTool("read_file", "Read the contents of a file",
@@ -119,15 +159,15 @@ public static class ToolDefinitionFactory
                 ("query", "string", "Natural language query"),
                 ("topK", "integer", "Number of results")),
 
-            CreateTool("search_knowledge", "Search the knowledge base for best practices, patterns, and common errors",
+            CreateTool("search_knowledge", "Search knowledge base for best practices and patterns",
                 ("query", "string", "What to search for"),
                 ("topK", "integer", "Number of results")),
 
             // Index Management
-            CreateTool("reindex_project", "Re-index the project for semantic search after making changes",
-                ("force", "boolean", "If true, full reindex. If false (default), only changed files.")),
+            CreateTool("reindex_project", "Re-index project for semantic search",
+                ("force", "boolean", "Full reindex if true, incremental if false")),
 
-            CreateTool("get_index_stats", "Get search index statistics (chunk count, file count, last update, embedding type)"),
+            CreateTool("get_index_stats", "Get search index stats"),
 
             // Git Operations
             CreateTool("git_status", "Get current git status (branch, modified/staged/untracked files)"),
@@ -141,18 +181,19 @@ public static class ToolDefinitionFactory
                 ("files", "string", "Comma-separated list of files to stage. If omitted, stages all changes (git add -A)")),
 
             // Shell Commands
-            CreateTool("run_command", "Execute a shell command in the project directory. Use for: dotnet run, dotnet test, dotnet ef, nuget, npm, git, or any CLI tool.",
-                ("command", "string", "The command to execute (e.g., 'dotnet run --project Demo.Api', 'dotnet test', 'git status')"),
-                ("working_directory", "string", "Optional subdirectory to run in (relative to project root)")),
+            CreateTool("run_command", "Run a shell command. 'dotnet add' takes .csproj path, not .cs.",
+                ("command", "string", "The command to execute"),
+                ("working_directory", "string", "Subdirectory to run in (relative to project root)"),
+                ("background", "boolean", "Run in background for long-running processes")),
 
             // Web Tools
-            CreateTool("web_search", "Search the web using DuckDuckGo. Returns titles, URLs, and snippets.",
+            CreateTool("web_search", "Search the web. Returns titles, URLs, snippets.",
                 ("query", "string", "Search query"),
-                ("count", "integer", "Number of results (default 5, max 20)")),
+                ("count", "integer", "Number of results (default 5)")),
 
-            CreateTool("web_fetch", "Fetch a URL and extract readable text content. Strips HTML tags, scripts, and styles.",
-                ("url", "string", "The URL to fetch (http or https)"),
-                ("max_length", "integer", "Maximum text length to return (default 8000)"))
+            CreateTool("web_fetch", "Fetch URL and extract readable text.",
+                ("url", "string", "URL to fetch"),
+                ("max_length", "integer", "Max text length (default 8000)"))
         };
     }
 

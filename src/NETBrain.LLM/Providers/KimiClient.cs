@@ -9,7 +9,7 @@ namespace NETBrain.LLM;
 public class KimiClient : BaseLLMClient
 {
     public KimiClient(string apiKey, string model, ILogger<KimiClient> logger)
-        : base("Kimi", apiKey, model, "https://api.moonshot.cn/v1/", logger)
+        : base("Kimi", apiKey, model, "https://api.moonshot.ai/v1/", logger)
     {
     }
 

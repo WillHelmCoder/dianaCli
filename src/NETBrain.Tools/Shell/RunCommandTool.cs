@@ -32,6 +32,15 @@ public class RunCommandTool : IToolHandler
         "mkfs", "dd if=", ":(){:|:&};:", "fork bomb"
     };
 
+    /// <summary>
+    /// Git write commands blocked via run_command — must use git_commit tool instead (has user confirmation).
+    /// </summary>
+    private static readonly string[] BlockedGitCommands =
+    {
+        "git init", "git add", "git commit", "git push",
+        "git reset", "git rebase", "git merge", "git stash"
+    };
+
     public RunCommandTool(ILogger<RunCommandTool> logger, string workingDirectory, int timeoutSeconds = 120)
     {
         _logger = logger;
@@ -72,6 +81,20 @@ public class RunCommandTool : IToolHandler
             if (lowerCmd.Contains(blocked))
                 return new ToolResult { Success = false, Error = $"Command blocked for safety: contains '{blocked}'" };
         }
+
+        // Block git write operations — must use git_commit tool (has user confirmation gate)
+        foreach (var gitCmd in BlockedGitCommands)
+        {
+            if (lowerCmd.Contains(gitCmd))
+                return new ToolResult { Success = false, Error = $"Git write operations are not allowed via run_command. Use the git_commit tool instead (it requires user confirmation). Blocked: '{gitCmd}'" };
+        }
+
+        // Block mkdir — write_file creates parent directories automatically
+        if (lowerCmd.StartsWith("mkdir ") || lowerCmd.StartsWith("md ") || lowerCmd.Contains("new-item"))
+            return new ToolResult { Success = false, Error = "Do not use mkdir/md/New-Item. The write_file tool creates parent directories automatically. Just use write_file to create your files — directories will be created as needed." };
+
+        // Auto-correct common dotnet template mistakes (LLMs use outdated names)
+        command = AutoCorrectDotnetCommand(command);
 
         // Check for background mode
         var isBackground = false;
@@ -161,15 +184,15 @@ public class RunCommandTool : IToolHandler
                 };
             }
 
-            var stdout = await outputTask;
-            var stderr = await errorTask;
+            var stdout = StripVerboseOutput(await outputTask);
+            var stderr = StripVerboseOutput(await errorTask);
 
             // Truncate very long output
-            const int maxOutput = 8000;
+            const int maxOutput = 4000;
             if (stdout.Length > maxOutput)
-                stdout = stdout[..maxOutput] + $"\n... (truncated, {stdout.Length} total chars)";
+                stdout = stdout[..maxOutput] + $"\n... (truncated, {stdout.Length - maxOutput} chars omitted)";
             if (stderr.Length > maxOutput)
-                stderr = stderr[..maxOutput] + $"\n... (truncated, {stderr.Length} total chars)";
+                stderr = stderr[..maxOutput] + $"\n... (truncated, {stderr.Length - maxOutput} chars omitted)";
 
             var result = new ToolResult
             {
@@ -299,6 +322,111 @@ public class RunCommandTool : IToolHandler
 
         return patterns.Any(p => command.Contains(p));
     }
+
+    /// <summary>
+    /// Strips verbose/noisy lines from dotnet CLI output to reduce token consumption.
+    /// Removes NuGet cache lines, restoration logs, X.509 certificate warnings, etc.
+    /// </summary>
+    private static string StripVerboseOutput(string output)
+    {
+        if (string.IsNullOrEmpty(output) || output.Length < 200) return output;
+
+        var lines = output.Split('\n');
+        var filtered = new StringBuilder();
+        foreach (var line in lines)
+        {
+            var trimmed = line.TrimStart();
+            // Skip verbose NuGet/restore/cert lines
+            if (trimmed.StartsWith("info :", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("log  :", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("CACHE ", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("GET ", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("OK ", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("Writing ", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Contains("X.509", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Contains("CACHE https://", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Contains("Generaci\u00f3n de archivo MSBuild", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Contains("Escribiendo el archivo de recursos", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Contains("validaci\u00f3n de la cadena de certificados", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Contains("vulnerability", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Contains("almac\u00e9n de confianza", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            filtered.AppendLine(line);
+        }
+
+        return filtered.ToString().TrimEnd();
+    }
+
+    /// <summary>
+    /// Auto-corrects common dotnet CLI mistakes that LLMs make:
+    /// - Obsolete template names (blazorserver → blazor, blazorwasm-empty → blazorwasm)
+    /// - Missing --version for EF Core packages on net9.0
+    /// </summary>
+    private static string AutoCorrectDotnetCommand(string command)
+    {
+        // Fix obsolete template names (removed in .NET 8+)
+        foreach (var (obsolete, replacement) in ObsoleteTemplates)
+        {
+            // Match "dotnet new blazorserver" but not "dotnet new blazor" (avoid partial match)
+            var pattern = $"dotnet new {obsolete}";
+            var idx = command.IndexOf(pattern, StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0)
+            {
+                // Ensure it's a full template name (next char is space, end, or -)
+                var afterIdx = idx + pattern.Length;
+                if (afterIdx >= command.Length || command[afterIdx] == ' ' || command[afterIdx] == '-')
+                {
+                    // Only replace if it's the obsolete name, not already the correct one
+                    if (!command.Contains($"dotnet new {replacement}", StringComparison.OrdinalIgnoreCase) ||
+                        obsolete != replacement)
+                    {
+                        command = command.Remove(idx, pattern.Length).Insert(idx, $"dotnet new {replacement}");
+                    }
+                }
+            }
+        }
+
+        // Auto-add --version 9.* for known Microsoft packages when no version is specified
+        if (command.Contains("dotnet add", StringComparison.OrdinalIgnoreCase) &&
+            command.Contains("package", StringComparison.OrdinalIgnoreCase) &&
+            !command.Contains("--version", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var pkg in VersionSensitivePackages)
+            {
+                if (command.Contains(pkg, StringComparison.OrdinalIgnoreCase))
+                {
+                    command += " --version 9.*";
+                    break;
+                }
+            }
+        }
+
+        return command;
+    }
+
+    /// <summary>
+    /// Obsolete template short names mapped to their .NET 8+ replacements.
+    /// </summary>
+    private static readonly (string obsolete, string replacement)[] ObsoleteTemplates =
+    {
+        ("blazorserver", "blazor"),
+        ("blazorserver-empty", "blazor"),
+        ("blazorwasm-empty", "blazorwasm"),
+        ("angular", "webapi"),
+        ("react", "webapi"),
+        ("webapi-aot", "webapiaot"),
+    };
+
+    /// <summary>
+    /// Microsoft packages that must match the TFM version (e.g., 9.x for net9.0).
+    /// </summary>
+    private static readonly string[] VersionSensitivePackages =
+    {
+        "Microsoft.EntityFrameworkCore",
+        "Microsoft.AspNetCore.",
+        "Microsoft.Extensions.",
+    };
 
     private static async Task<string> TryGetOutput(Task<string> task)
     {

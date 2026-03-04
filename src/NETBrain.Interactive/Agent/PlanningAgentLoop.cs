@@ -25,7 +25,7 @@ public class PlanningAgentLoop
     private readonly bool _strictTestMode;
     private readonly List<Message> _history = new();
     private readonly SystemPromptBuilder _promptBuilder;
-    private const int MaxExecutionTurns = 25;
+    private readonly int _maxExecutionTurns;
 
     public PlanningAgentLoop(
         ILLMClient llm,
@@ -33,7 +33,8 @@ public class PlanningAgentLoop
         IVectorStore vectorStore,
         string workingDirectory,
         ILogger<PlanningAgentLoop> logger,
-        bool strictTestMode = false)
+        bool strictTestMode = false,
+        int maxExecutionTurns = 30)
     {
         _llm = llm;
         _tools = tools;
@@ -41,6 +42,7 @@ public class PlanningAgentLoop
         _workingDirectory = workingDirectory;
         _logger = logger;
         _strictTestMode = strictTestMode;
+        _maxExecutionTurns = maxExecutionTurns;
         _executor = new RobustToolExecutor(tools);
         _explorer = new ProjectExplorer(workingDirectory);
         _promptBuilder = new SystemPromptBuilder(workingDirectory, strictTestMode);
@@ -57,7 +59,7 @@ public class PlanningAgentLoop
         AnsiConsole.MarkupLine($"[dim]{Markup.Escape(analysis.GetSummary())}[/]");
 
         // Semantic search for relevant context
-        var relevantCode = await _vectorStore.SearchAsync(objective, 5);
+        var relevantCode = await _vectorStore.SearchAsync(objective, 3);
 
         // PHASE 2: PLAN (LLM creates the plan using project context)
         AnsiConsole.MarkupLine($"\n[blue bold]{Lang.Get("phase_plan")}[/]");
@@ -91,10 +93,11 @@ public class PlanningAgentLoop
         contextBuilder.AppendLine("PROJECT STRUCTURE:");
         contextBuilder.AppendLine(analysis.GetSummary());
 
-        if (relevantCode.Count > 0)
+        var relevant = relevantCode.Where(r => r.Score >= 0.3f).ToList();
+        if (relevant.Count > 0)
         {
             contextBuilder.AppendLine("\nRELEVANT CODE:");
-            foreach (var code in relevantCode.Take(3))
+            foreach (var code in relevant)
             {
                 contextBuilder.AppendLine($"\n--- {code.FilePath} ---");
                 var preview = code.Content.Length > 300 ? code.Content[..300] + "..." : code.Content;
@@ -160,17 +163,21 @@ public class PlanningAgentLoop
             Content = $"Execute the plan above. Objective: {objective}\n\nStart with step 1. Use tools to read, create, and modify files. Build after making changes."
         });
 
-        var availableTools = ToolDefinitionFactory.GetAllTools().ToList();
+        var availableTools = ToolDefinitionFactory.GetExecutionTools().ToList();
         var iteration = 0;
 
-        while (iteration < MaxExecutionTurns)
+        while (iteration < _maxExecutionTurns)
         {
             iteration++;
-            DianaConsole.TurnHeader(iteration, MaxExecutionTurns);
+            DianaConsole.TurnHeader(iteration, _maxExecutionTurns);
+
+            // Compress old messages to reduce input tokens (sliding window)
+            CompressHistory();
 
             var request = new ChatRequest
             {
-                SystemPrompt = systemPrompt,
+                // Send system prompt only on first iteration; API retains it in cache
+                SystemPrompt = iteration == 1 ? systemPrompt : null,
                 Messages = _history.ToList(),
                 Temperature = 0.3f,
                 MaxTokens = 4096
@@ -198,7 +205,7 @@ public class PlanningAgentLoop
             break;
         }
 
-        if (iteration >= MaxExecutionTurns)
+        if (iteration >= _maxExecutionTurns)
             AnsiConsole.MarkupLine($"[yellow]{Lang.Get("max_execution_turns")}[/]");
     }
 
@@ -237,6 +244,10 @@ public class PlanningAgentLoop
             ToolCalls = response.ToolCalls
         });
 
+        ToolResultRenderer.RenderLLMCommentary(response.Content);
+
+        const int MaxToolResultLength = 6000;
+
         foreach (var tc in response.ToolCalls!)
         {
             var displayArg = DianaConsole.GetToolDisplayArg(tc);
@@ -246,15 +257,14 @@ public class PlanningAgentLoop
             sw.Stop();
 
             DianaConsole.ToolResult(tc.Name, displayArg, result.Success, result.Error, sw.ElapsedMilliseconds);
+            ToolResultRenderer.RenderDetail(tc, result);
 
             _history.Add(new Message
             {
                 Role = "tool",
                 ToolCallId = tc.Id,
                 Name = tc.Name,
-                Content = result.Success
-                    ? result.Content
-                    : $"ERROR: {result.Error ?? ""}\n{result.Content ?? ""}".Trim()
+                Content = FormatToolContent(result, MaxToolResultLength)
             });
         }
 
@@ -289,6 +299,37 @@ public class PlanningAgentLoop
         {
             AnsiConsole.MarkupLine($"[yellow]{Lang.Get("no_csproj_verify")}[/]");
         }
+    }
+
+    /// <summary>
+    /// Sliding window compression: keeps last 10 messages full, summarizes older ones to 1 line.
+    /// </summary>
+    private void CompressHistory()
+    {
+        var keepRecent = Math.Min(10, _history.Count);
+        var compressUpTo = _history.Count - keepRecent;
+        if (compressUpTo <= 0) return;
+
+        for (int i = 0; i < compressUpTo; i++)
+        {
+            var msg = _history[i];
+            if (msg.Role == "tool" && msg.Content?.Length > 100)
+            {
+                var success = !msg.Content.StartsWith("ERROR");
+                msg.Content = $"[{msg.Name ?? "tool"}: {(success ? "OK" : "FAILED")}]";
+            }
+            else if (msg.Role == "assistant" && msg.Content?.Length > 200)
+            {
+                msg.Content = msg.Content[..200] + "…";
+            }
+        }
+    }
+
+    private static string FormatToolContent(ToolResult r, int maxLength)
+    {
+        var raw = r.Success ? r.Content : $"ERROR: {r.Error ?? ""}\n{r.Content ?? ""}".Trim();
+        if (string.IsNullOrEmpty(raw) || raw.Length <= maxLength) return raw;
+        return raw[..maxLength] + $"\n... [truncated, {raw.Length - maxLength} chars omitted]";
     }
 
     private static void DisplayPlan(ProjectPlan plan)

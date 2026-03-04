@@ -73,7 +73,10 @@ public class AgentLoop
                 : $"Context from project:\n{context}\n\nUser request: {userInput}"
         });
 
-        var availableTools = ToolDefinitionFactory.GetAllTools().ToList();
+        // Only include git_commit tool when user explicitly asks for git operations
+        var wantsGit = userInput.Contains("commit", StringComparison.OrdinalIgnoreCase) ||
+                       userInput.Contains("git", StringComparison.OrdinalIgnoreCase);
+        var availableTools = ToolDefinitionFactory.GetInteractiveTools(includeGitWrite: wantsGit).ToList();
         var iteration = 0;
 
         // Limit: truncate tool result content to avoid exceeding token limits
@@ -89,7 +92,8 @@ public class AgentLoop
 
             var request = new ChatRequest
             {
-                SystemPrompt = systemPrompt,
+                // Send system prompt only on first iteration; API retains it in cache
+                SystemPrompt = iteration == 1 ? systemPrompt : null,
                 Messages = _conversationHistory.ToList(),
                 Temperature = 0.3f,
                 MaxTokens = _maxTokens
@@ -213,6 +217,8 @@ public class AgentLoop
             ToolCalls = response.ToolCalls
         });
 
+        ToolResultRenderer.RenderLLMCommentary(response.Content);
+
         var parallelSafeTools = ToolDefinitionFactory.GetParallelSafeTools();
         var confirmableTools = ToolDefinitionFactory.GetConfirmableTools();
 
@@ -252,6 +258,7 @@ public class AgentLoop
         foreach (var (tc, r, ms) in results)
         {
             DianaConsole.ToolResult(tc.Name, DianaConsole.GetToolDisplayArg(tc), r.Success, r.Error, ms);
+            ToolResultRenderer.RenderDetail(tc, r);
             _conversationHistory.Add(new Message
             {
                 Role = "tool",
@@ -296,6 +303,7 @@ public class AgentLoop
         var r = await SafeExecuteToolAsync(tc.Name, tc.Arguments);
         sw.Stop();
         DianaConsole.ToolResult(tc.Name, displayArg, r.Success, r.Error, sw.ElapsedMilliseconds);
+        ToolResultRenderer.RenderDetail(tc, r);
         _conversationHistory.Add(new Message
         {
             Role = "tool",
@@ -366,37 +374,39 @@ public class AgentLoop
     public void ClearHistory() => _conversationHistory.Clear();
 
     /// <summary>
-    /// Compresses the conversation history when it exceeds the char budget.
+    /// Aggressively compresses conversation history using a sliding window.
+    /// Recent messages (last keepRecent) stay full; older messages get summarized to 1 line.
+    /// This runs EVERY iteration to keep input tokens under control.
     /// </summary>
     private void CompressHistory(int maxChars)
     {
-        var totalChars = _conversationHistory.Sum(m => (m.Content?.Length ?? 0));
-        if (totalChars <= maxChars) return;
-
-        _logger.LogDebug("Compressing history: {TotalChars} chars > {MaxChars} limit", totalChars, maxChars);
-
-        var keepRecentCount = Math.Min(6, _conversationHistory.Count);
+        // Always compress old messages regardless of total size (sliding window)
+        var keepRecentCount = Math.Min(10, _conversationHistory.Count);
         var compressUpTo = _conversationHistory.Count - keepRecentCount;
+
+        if (compressUpTo <= 0) return;
+
+        var totalBefore = _conversationHistory.Sum(m => (m.Content?.Length ?? 0));
 
         for (int i = 0; i < compressUpTo; i++)
         {
             var msg = _conversationHistory[i];
 
-            if (msg.Role == "tool" && msg.Content?.Length > 200)
+            if (msg.Role == "tool" && msg.Content?.Length > 100)
             {
                 var toolName = msg.Name ?? "tool";
-                var firstLine = msg.Content.Split('\n', 2)[0];
-                var preview = firstLine.Length > 150 ? firstLine[..150] + "..." : firstLine;
-                msg.Content = $"[{toolName} result: {msg.Content.Length} chars] {preview}";
+                var success = !msg.Content.StartsWith("ERROR");
+                msg.Content = $"[{toolName}: {(success ? "OK" : "FAILED")}]";
             }
-            else if (msg.Role == "assistant" && msg.Content?.Length > 500)
+            else if (msg.Role == "assistant" && msg.Content?.Length > 200)
             {
-                msg.Content = msg.Content[..500] + "\n... [earlier response trimmed]";
+                msg.Content = msg.Content[..200] + "…";
             }
         }
 
-        var newTotal = _conversationHistory.Sum(m => (m.Content?.Length ?? 0));
-        _logger.LogDebug("History compressed: {OldChars} → {NewChars} chars", totalChars, newTotal);
+        var totalAfter = _conversationHistory.Sum(m => (m.Content?.Length ?? 0));
+        if (totalAfter < totalBefore)
+            _logger.LogDebug("History compressed: {OldChars} → {NewChars} chars", totalBefore, totalAfter);
     }
 
     private static string TruncateToolResult(string content, int maxLength)
@@ -429,11 +439,12 @@ public class AgentLoop
 
     private string BuildContext(List<CodeSearchResult> results)
     {
-        if (!results.Any()) return "";
+        var relevant = results.Where(r => r.Score >= 0.3f).ToList();
+        if (!relevant.Any()) return "";
 
         var sb = new StringBuilder();
         sb.AppendLine("Relevant code from the project:");
-        foreach (var result in results)
+        foreach (var result in relevant)
         {
             sb.AppendLine($"\n--- {result.FilePath} ---");
             sb.AppendLine(result.Content.Length > 500 ? result.Content[..500] + "..." : result.Content);

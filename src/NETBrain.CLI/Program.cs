@@ -28,6 +28,12 @@ var atomicBlonde = Array.IndexOf(args, "--AtomicBlonde") >= 0;
 // Parse --Xtrict (test-guarded workflow: run tests before & after each change)
 var xtrict = Array.IndexOf(args, "--Xtrict") >= 0;
 
+// Parse --max-iterations N (max agent turns per request, default 30)
+var maxIterations = 30;
+var maxIterIndex = Array.IndexOf(args, "--max-iterations");
+if (maxIterIndex >= 0 && maxIterIndex + 1 < args.Length && int.TryParse(args[maxIterIndex + 1], out var parsedMaxIter))
+    maxIterations = parsedMaxIter;
+
 // Run onboarding wizard if not completed yet
 if (!OnboardingWizard.IsOnboardingCompleted())
 {
@@ -62,7 +68,7 @@ services.AddLogging(builder =>
     builder.SetMinimumLevel(LogLevel.Warning).AddConsole());
 
 // NETBrain services - ILLMClient is loaded internally if config exists
-services.AddNETBrain(projectDir, skipConfirmations: atomicBlonde, strictTestMode: xtrict);
+services.AddNETBrain(projectDir, skipConfirmations: atomicBlonde, strictTestMode: xtrict, maxIterations: maxIterations);
 
 // Build service provider
 var serviceProvider = services.BuildServiceProvider();
@@ -131,7 +137,7 @@ if (args.Length > 0 && !args[0].StartsWith("-"))
 }
 
 // Interactive chat mode
-await PrintBannerAsync(projectDir, agent, isEmptyProject);
+await PrintBannerAsync(projectDir, agent, isEmptyProject, maxIterations);
 
 while (!cts.Token.IsCancellationRequested)
 {
@@ -256,7 +262,7 @@ static string ReadMultiLineInput()
     return result;
 }
 
-static async Task PrintBannerAsync(string projectDir, InteractiveAgent agent, bool isEmptyProject = false)
+static async Task PrintBannerAsync(string projectDir, InteractiveAgent agent, bool isEmptyProject = false, int maxIterations = 30)
 {
     DianaBanner.Show();
 
@@ -295,6 +301,8 @@ static async Task PrintBannerAsync(string projectDir, InteractiveAgent agent, bo
         grid.AddRow("[dim]LLM[/]", $"[green]{Markup.Escape(agent.ProviderInfo)}[/]");
     else
         grid.AddRow("[dim]LLM[/]", $"[yellow]{Lang.Get("banner_llm_not_configured")}[/]");
+
+    grid.AddRow("[dim]Max turns[/]", $"[blue]{maxIterations}[/]");
 
     // Index summary
     if (!isEmptyProject)

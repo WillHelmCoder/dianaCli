@@ -27,14 +27,16 @@ public static class ServiceCollectionExtensions
         this IServiceCollection services,
         string workingDirectory,
         bool skipConfirmations = false,
-        bool strictTestMode = false)
+        bool strictTestMode = false,
+        int maxIterations = 30)
     {
         // Configuration
         services.AddSingleton(new AgentConfiguration
         {
             WorkingDirectory = workingDirectory,
             SkipConfirmations = skipConfirmations,
-            StrictTestMode = strictTestMode
+            StrictTestMode = strictTestMode,
+            MaxIterations = maxIterations
         });
 
         // Embedding Service - registered as singleton since it's expensive to create
@@ -139,9 +141,9 @@ public static class ServiceCollectionExtensions
     private static void RegisterTools(ToolRegistry registry, string workingDirectory, ILoggerFactory loggerFactory)
     {
         // File Tools
-        registry.Register(new ReadFileTool(workingDirectory));
-        registry.Register(new WriteFileTool(workingDirectory));
-        registry.Register(new ListDirectoryTool(workingDirectory));
+        registry.Register(new NETBrain.Tools.FileEditing.ReadFileTool(workingDirectory));
+        registry.Register(new NETBrain.Tools.FileEditing.WriteFileTool(workingDirectory));
+        registry.Register(new NETBrain.Tools.FileEditing.ListDirectoryTool(workingDirectory));
 
         // File Editing Tools
         registry.Register(new EditFileTool(loggerFactory.CreateLogger<EditFileTool>(), workingDirectory));

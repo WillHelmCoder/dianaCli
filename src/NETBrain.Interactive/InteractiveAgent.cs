@@ -141,6 +141,7 @@ public class InteractiveAgent
                 _vectorStore,
                 _config.WorkingDirectory,
                 _loggerFactory.CreateLogger<AgentLoop>(),
+                maxIterations: _config.MaxIterations,
                 skipConfirmations: _config.SkipConfirmations,
                 strictTestMode: _config.StrictTestMode);
         }
@@ -352,7 +353,8 @@ public class InteractiveAgent
             _vectorStore,
             _config.WorkingDirectory,
             _loggerFactory.CreateLogger<PlanningAgentLoop>(),
-            strictTestMode: _config.StrictTestMode);
+            strictTestMode: _config.StrictTestMode,
+            maxExecutionTurns: _config.MaxIterations);
 
         await planningLoop.RunAsync(objective);
     }
@@ -385,19 +387,20 @@ public class InteractiveAgent
             new TextPrompt<string>(Lang.Get("config_apikey", provider))
                 .Secret());
 
-        var model = provider switch
+        var (model, analysisModel) = provider switch
         {
-            "Kimi" => "kimi-latest",
-            "OpenAI" => "gpt-4",
-            "Claude" => "claude-sonnet-4-6",
-            _ => "kimi-latest"
+            "Kimi" => ("kimi-k2-turbo-preview", "kimi-k2-thinking"),
+            "OpenAI" => ("gpt-4o", "o3"),
+            "Claude" => ("claude-sonnet-4-6", "claude-opus-4-6"),
+            _ => ("gpt-4o", "o3")
         };
 
         var llmConfig = new LLMConfig
         {
             Provider = provider,
             ApiKey = apiKey,
-            Model = model
+            Model = model,
+            AnalysisModel = analysisModel
         };
 
         // Save config locally
