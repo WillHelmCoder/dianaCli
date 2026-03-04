@@ -62,7 +62,7 @@ public static class ToolDefinitionFactory
     // Read-only tool names (exploration/planning phases)
     private static readonly HashSet<string> ReadOnlyToolNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "read_file", "list_directory", "search_code", "search_knowledge", "analyze_project", "get_index_stats",
+        "read_file", "analyze_file", "list_directory", "search_code", "search_knowledge", "analyze_project", "get_index_stats",
         "git_status", "git_diff", "web_search", "web_fetch"
     };
 
@@ -81,7 +81,7 @@ public static class ToolDefinitionFactory
     // Tool names that can safely run in parallel (read-only)
     private static readonly HashSet<string> ParallelSafeTools = new(StringComparer.OrdinalIgnoreCase)
     {
-        "read_file", "list_directory", "search_code", "search_knowledge", "analyze_project", "get_index_stats",
+        "read_file", "analyze_file", "list_directory", "search_code", "search_knowledge", "analyze_project", "get_index_stats",
         "git_status", "git_diff", "dotnet_test",
         "web_search", "web_fetch"
     };
@@ -112,7 +112,10 @@ public static class ToolDefinitionFactory
                 ("filter", "string", "Test filter expression")),
 
             // File Operations
-            CreateTool("read_file", "Read the contents of a file",
+            CreateTool("analyze_file", "Analyze C# file structure with Roslyn. Returns compact summary (classes, methods, properties). Use for exploration instead of read_file. Use read_file only when you need exact content to edit.",
+                ("path", "string", "Path to the file")),
+
+            CreateTool("read_file", "Read full file contents. Use analyze_file first for exploration; only use this when you need exact content to edit.",
                 ("path", "string", "Path to the file")),
 
             CreateTool("write_file", "Create a new file with content",

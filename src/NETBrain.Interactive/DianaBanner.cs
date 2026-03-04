@@ -4,7 +4,7 @@ namespace NETBrain.Interactive;
 
 public static class DianaBanner
 {
-    public const string Version = "1.3.1";
+    public const string Version = "1.3.2";
 
     /// <summary>
     /// Renders a clean banner using Spectre.Console FigletText.

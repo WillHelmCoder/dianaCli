@@ -157,6 +157,7 @@ public static class ServiceCollectionExtensions
         registry.Register(new BuildTool(loggerFactory.CreateLogger<BuildTool>()));
         registry.Register(new DotNetTestTool(loggerFactory.CreateLogger<DotNetTestTool>()));
         registry.Register(new CodeGenerator(loggerFactory.CreateLogger<CodeGenerator>()));
+        registry.Register(new AnalyzeFileTool(loggerFactory.CreateLogger<AnalyzeFileTool>(), workingDirectory));
 
         // Shell and Web Tools
         registry.Register(new RunCommandTool(loggerFactory.CreateLogger<RunCommandTool>(), workingDirectory));

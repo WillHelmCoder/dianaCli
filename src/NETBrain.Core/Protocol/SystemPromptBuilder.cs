@@ -33,7 +33,7 @@ You must decide what to do based on the user's message. No separate modes. You a
 
 • TASK or IMPLEMENTATION (""create..."", ""add..."", ""fix..."", ""implement..."", ""build..."", ""refactor...""):
   → Work autonomously through these phases:
-  1. EXPLORE: Use list_directory, read_file, search_code, analyze_project to understand the current state
+  1. EXPLORE: Use list_directory, analyze_file (Roslyn summary, very cheap), search_code, analyze_project. Only use read_file when you need exact content to edit.
   2. PLAN: Think step by step. Tell the user your plan briefly before executing.
   3. EXECUTE: Use tools to create/modify files one step at a time. Read before editing. Build incrementally.
   4. VERIFY: Run dotnet_build at the end to confirm everything compiles. Fix any errors and rebuild.
