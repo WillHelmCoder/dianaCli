@@ -40,11 +40,12 @@ public static class DianaConsole
         AnsiConsole.Write(new Rule { Style = Style.Parse("dim") });
     }
 
-    /// <summary>Turn header shown from turn 2 onwards.</summary>
-    public static void TurnHeader(int turn, int max)
+    /// <summary>Turn header shown from turn 2 onwards. Optionally shows model name.</summary>
+    public static void TurnHeader(int turn, int max, string? model = null)
     {
         if (turn <= 1) return;
-        AnsiConsole.Write(new Rule($"[grey]turn {turn}/{max}[/]") { Justification = Justify.Left, Style = Style.Parse("dim") });
+        var label = model != null ? $"[grey]turn {turn}/{max} · {model}[/]" : $"[grey]turn {turn}/{max}[/]";
+        AnsiConsole.Write(new Rule(label) { Justification = Justify.Left, Style = Style.Parse("dim") });
     }
 
     /// <summary>

@@ -40,6 +40,7 @@ public class ClaudeClient : ILLMClient
         };
         _httpClient.DefaultRequestHeaders.Add("x-api-key", _apiKey);
         _httpClient.DefaultRequestHeaders.Add("anthropic-version", "2023-06-01");
+        _httpClient.DefaultRequestHeaders.Add("anthropic-beta", "prompt-caching-2024-07-31");
     }
 
     public async Task<ChatResponse> ChatAsync(ChatRequest request, CancellationToken ct = default)
@@ -223,28 +224,10 @@ public class ClaudeClient : ILLMClient
             };
 
             if (!string.IsNullOrEmpty(request.SystemPrompt))
-                payload["system"] = request.SystemPrompt;
+                payload["system"] = BuildCachedSystemPrompt(request.SystemPrompt);
 
             if (tools.Any())
-            {
-                payload["tools"] = tools.Select(t => new Dictionary<string, object>
-                {
-                    ["name"] = t.Name,
-                    ["description"] = t.Description,
-                    ["input_schema"] = new Dictionary<string, object>
-                    {
-                        ["type"] = t.Parameters.Type,
-                        ["properties"] = t.Parameters.Properties.ToDictionary(
-                            p => p.Key,
-                            p => new Dictionary<string, string>
-                            {
-                                ["type"] = p.Value.Type,
-                                ["description"] = p.Value.Description
-                            }),
-                        ["required"] = t.Parameters.Required
-                    }
-                }).ToList();
-            }
+                payload["tools"] = BuildCachedTools(tools);
 
             _logger.LogDebug("Sending request to Claude: {Model}", _model);
 
@@ -271,10 +254,13 @@ public class ClaudeClient : ILLMClient
             {
                 Content = result?.Content?.FirstOrDefault(c => c.Type == "text")?.Text ?? string.Empty,
                 StopReason = result?.StopReason,
+                ModelUsed = _model,
                 Usage = new UsageInfo
                 {
                     InputTokens = result?.Usage?.InputTokens ?? 0,
-                    OutputTokens = result?.Usage?.OutputTokens ?? 0
+                    OutputTokens = result?.Usage?.OutputTokens ?? 0,
+                    CacheCreationTokens = result?.Usage?.CacheCreationInputTokens ?? 0,
+                    CacheReadTokens = result?.Usage?.CacheReadInputTokens ?? 0
                 }
             };
 
@@ -314,7 +300,7 @@ public class ClaudeClient : ILLMClient
         };
 
         if (!string.IsNullOrEmpty(request.SystemPrompt))
-            payload["system"] = request.SystemPrompt;
+            payload["system"] = BuildCachedSystemPrompt(request.SystemPrompt);
 
         var jsonContent = new StringContent(
             JsonSerializer.Serialize(payload, s_jsonOptions), Encoding.UTF8, "application/json");
@@ -408,6 +394,57 @@ public class ClaudeClient : ILLMClient
         }
     }
 
+    /// <summary>
+    /// Builds the system prompt as a cached content block array.
+    /// Claude caches the prefix, so the system prompt (identical every turn) gets a ~90% discount.
+    /// </summary>
+    private static List<object> BuildCachedSystemPrompt(string systemPrompt)
+    {
+        return new List<object>
+        {
+            new Dictionary<string, object>
+            {
+                ["type"] = "text",
+                ["text"] = systemPrompt,
+                ["cache_control"] = new Dictionary<string, string> { ["type"] = "ephemeral" }
+            }
+        };
+    }
+
+    /// <summary>
+    /// Builds tool definitions with cache_control on the last tool.
+    /// Since tool definitions are identical every turn, they get cached after the first call.
+    /// </summary>
+    private static List<object> BuildCachedTools(List<ToolDefinition> tools)
+    {
+        return tools.Select((t, idx) =>
+        {
+            var tool = new Dictionary<string, object>
+            {
+                ["name"] = t.Name,
+                ["description"] = t.Description,
+                ["input_schema"] = new Dictionary<string, object>
+                {
+                    ["type"] = t.Parameters.Type,
+                    ["properties"] = t.Parameters.Properties.ToDictionary(
+                        p => p.Key,
+                        p => new Dictionary<string, string>
+                        {
+                            ["type"] = p.Value.Type,
+                            ["description"] = p.Value.Description
+                        }),
+                    ["required"] = t.Parameters.Required
+                }
+            };
+
+            // Cache breakpoint on last tool — everything before this gets cached
+            if (idx == tools.Count - 1)
+                tool["cache_control"] = new Dictionary<string, string> { ["type"] = "ephemeral" };
+
+            return (object)tool;
+        }).ToList();
+    }
+
     private static string TryExtractErrorMessage(string responseJson)
     {
         try
@@ -443,5 +480,7 @@ public class ClaudeClient : ILLMClient
     {
         [JsonPropertyName("input_tokens")] public int InputTokens { get; set; }
         [JsonPropertyName("output_tokens")] public int OutputTokens { get; set; }
+        [JsonPropertyName("cache_creation_input_tokens")] public int CacheCreationInputTokens { get; set; }
+        [JsonPropertyName("cache_read_input_tokens")] public int CacheReadInputTokens { get; set; }
     }
 }

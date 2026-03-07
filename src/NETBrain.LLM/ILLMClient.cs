@@ -31,6 +31,7 @@ public class ChatResponse
     public bool IsError { get; set; }
     public string? ErrorMessage { get; set; }
     public string? StopReason { get; set; }
+    public string? ModelUsed { get; set; }
 }
 
 public class Message
@@ -46,6 +47,8 @@ public class UsageInfo
 {
     public int InputTokens { get; set; }
     public int OutputTokens { get; set; }
+    public int CacheCreationTokens { get; set; }
+    public int CacheReadTokens { get; set; }
     public int TotalTokens => InputTokens + OutputTokens;
 }
 

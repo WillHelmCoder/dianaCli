@@ -41,7 +41,7 @@ public class AgentLoop
         IVectorStore vectorStore,
         string workingDirectory,
         ILogger<AgentLoop> logger,
-        int maxTokens = 8192,
+        int maxTokens = 16384,
         int maxIterations = 30,
         string? systemPromptOverride = null,
         bool skipConfirmations = false,
@@ -90,6 +90,7 @@ public class AgentLoop
         var isExistingProject = Directory.GetFiles(_workingDirectory, "*.csproj", SearchOption.AllDirectories).Any()
                              || Directory.GetFiles(_workingDirectory, "*.sln", SearchOption.AllDirectories).Any();
         var iteration = 0;
+        string? lastModel = null;
 
         const int MaxToolResultLength = 3000;
         const int MaxConversationChars = 300_000;
@@ -97,7 +98,7 @@ public class AgentLoop
         while (iteration < _maxIterations)
         {
             iteration++;
-            DianaConsole.TurnHeader(iteration, _maxIterations);
+            DianaConsole.TurnHeader(iteration, _maxIterations, lastModel);
 
             CompressHistory(MaxConversationChars);
 
@@ -111,13 +112,14 @@ public class AgentLoop
 
             var request = new ChatRequest
             {
-                SystemPrompt = iteration == 1 ? systemPrompt : null,
+                SystemPrompt = systemPrompt, // Always send — prompt caching makes this ~90% cheaper on turn 2+
                 Messages = _conversationHistory.ToList(),
                 Temperature = 0.3f,
                 MaxTokens = _maxTokens
             };
 
             var response = await ExecuteWithRetryAsync(request, availableTools, iteration, MaxConversationChars);
+            lastModel = response.ModelUsed;
 
             if (response.IsError && response.ToolCalls == null)
             {

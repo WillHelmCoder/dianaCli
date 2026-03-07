@@ -59,8 +59,9 @@ CRITICAL: 'dotnet add' ALWAYS takes a .csproj path, NEVER a .cs file.
 PACKAGES: Always use versions compatible with the project's TFM. For net9.0, use version 9.x (e.g., 'dotnet add X.csproj package Microsoft.EntityFrameworkCore.Sqlite --version 9.*').
 
 EFFICIENCY (you are billed per token — minimize waste):
+- BATCH tool calls: call multiple read-only tools (analyze_file, list_directory, read_file, search_code) in a SINGLE response. Never do one read per turn.
 - Use analyze_file (Roslyn, ~50 tokens) to explore. ONLY use read_file when you need exact content to edit a file.
-- When creating 2+ new files, use bulk_write instead of multiple write_file calls. It takes a JSON array: [{{""path"":""..."",""content"":""...""}}]
+- When creating 2-3 small files, use bulk_write (JSON array: [{{""path"":""..."",""content"":""...""}}]). For 4+ files or large files, use individual write_file calls to avoid truncation.
 - Use dotnet_build_and_fix instead of dotnet_build. It auto-fixes missing usings (CS0246) and nullable warnings (CS8618), saving you fix-rebuild cycles.
 - Write ALL new files first, THEN build once with dotnet_build_and_fix. Do NOT build after every single file.
 - NEVER re-read or re-analyze a file you already explored — check your PROGRESS section.

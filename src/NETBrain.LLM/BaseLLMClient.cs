@@ -170,7 +170,8 @@ public abstract class BaseLLMClient : ILLMClient
             Content = content ?? string.Empty,
             Usage = usage,
             ToolCalls = toolCalls,
-            StopReason = stopReason
+            StopReason = stopReason,
+            ModelUsed = Model
         };
     }
 

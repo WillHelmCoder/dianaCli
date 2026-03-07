@@ -165,19 +165,19 @@ public class PlanningAgentLoop
 
         var availableTools = ToolDefinitionFactory.GetExecutionTools().ToList();
         var iteration = 0;
+        string? lastModel = null;
 
         while (iteration < _maxExecutionTurns)
         {
             iteration++;
-            DianaConsole.TurnHeader(iteration, _maxExecutionTurns);
+            DianaConsole.TurnHeader(iteration, _maxExecutionTurns, lastModel);
 
             // Compress old messages to reduce input tokens (sliding window)
             CompressHistory();
 
             var request = new ChatRequest
             {
-                // Send system prompt only on first iteration; API retains it in cache
-                SystemPrompt = iteration == 1 ? systemPrompt : null,
+                SystemPrompt = systemPrompt, // Always send — prompt caching makes this ~90% cheaper on turn 2+
                 Messages = _history.ToList(),
                 Temperature = 0.3f,
                 MaxTokens = 4096
@@ -185,6 +185,7 @@ public class PlanningAgentLoop
 
             var response = await DianaConsole.WithThinkingAsync(
                 () => _llm.ChatWithToolsAsync(request, availableTools));
+            lastModel = response.ModelUsed;
 
             if (response.IsError)
             {
