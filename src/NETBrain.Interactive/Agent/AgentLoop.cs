@@ -23,6 +23,18 @@ public class AgentLoop
     private bool _skipConfirmations;
     private readonly bool _strictTestMode;
 
+    // --- Anti-loop: cache read-only tool calls ---
+    private readonly Dictionary<string, string> _toolCallCache = new();
+    private static readonly HashSet<string> CacheableTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "read_file", "analyze_file", "list_directory", "analyze_project", "search_code"
+    };
+
+    // --- Pinned progress: never evicted, always visible to LLM ---
+    private readonly StringBuilder _progressSummary = new();
+    private readonly HashSet<string> _filesExplored = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _filesWritten = new(StringComparer.OrdinalIgnoreCase);
+
     public AgentLoop(
         ILLMClient llm,
         ToolRegistry tools,
@@ -46,14 +58,6 @@ public class AgentLoop
         _skipConfirmations = skipConfirmations;
         _strictTestMode = strictTestMode;
         _promptBuilder = new SystemPromptBuilder(workingDirectory, strictTestMode);
-
-        // Allow override, otherwise use centralized builder
-        if (systemPromptOverride != null)
-        {
-            _promptBuilder = new SystemPromptBuilder(workingDirectory, strictTestMode);
-            // Note: We can't easily override the builder, so we'd need a different approach
-            // For now, we'll pass the override to the Build method
-        }
     }
 
     public async Task RunAsync(string userInput)
@@ -64,6 +68,12 @@ public class AgentLoop
 
         var systemPrompt = _promptBuilder.BuildInteractivePrompt();
 
+        // Reset per-request anti-loop state
+        _toolCallCache.Clear();
+        _progressSummary.Clear();
+        _filesExplored.Clear();
+        _filesWritten.Clear();
+
         // Add user message with context
         _conversationHistory.Add(new Message
         {
@@ -73,14 +83,15 @@ public class AgentLoop
                 : $"Context from project:\n{context}\n\nUser request: {userInput}"
         });
 
-        // Only include git_commit tool when user explicitly asks for git operations
+        // Smart tool filtering: ~8 core tools instead of 22
         var wantsGit = userInput.Contains("commit", StringComparison.OrdinalIgnoreCase) ||
                        userInput.Contains("git", StringComparison.OrdinalIgnoreCase);
-        var availableTools = ToolDefinitionFactory.GetInteractiveTools(includeGitWrite: wantsGit).ToList();
+        var smartTools = ToolDefinitionFactory.GetSmartTools(userInput, includeGitWrite: wantsGit).ToList();
+        var isExistingProject = Directory.GetFiles(_workingDirectory, "*.csproj", SearchOption.AllDirectories).Any()
+                             || Directory.GetFiles(_workingDirectory, "*.sln", SearchOption.AllDirectories).Any();
         var iteration = 0;
 
-        // Limit: truncate tool result content to avoid exceeding token limits
-        const int MaxToolResultLength = 6000;
+        const int MaxToolResultLength = 3000;
         const int MaxConversationChars = 300_000;
 
         while (iteration < _maxIterations)
@@ -90,9 +101,16 @@ public class AgentLoop
 
             CompressHistory(MaxConversationChars);
 
+            // Phase-based tools: explore-only on turn 1 for existing projects
+            var availableTools = (iteration == 1 && isExistingProject)
+                ? ToolDefinitionFactory.GetExploreOnlyTools().ToList()
+                : smartTools;
+
+            // Inject pinned progress into the last user message so LLM always sees it
+            InjectProgressIntoLastUserMessage(iteration);
+
             var request = new ChatRequest
             {
-                // Send system prompt only on first iteration; API retains it in cache
                 SystemPrompt = iteration == 1 ? systemPrompt : null,
                 Messages = _conversationHistory.ToList(),
                 Temperature = 0.3f,
@@ -130,6 +148,48 @@ public class AgentLoop
             AnsiConsole.MarkupLine($"[yellow]{Lang.Get("max_iterations")}[/]");
 
         DianaConsole.Separator();
+    }
+
+    /// <summary>
+    /// Injects the pinned progress summary into the last user message.
+    /// This ensures the LLM always knows what it already did, preventing loops.
+    /// </summary>
+    private void InjectProgressIntoLastUserMessage(int currentIteration)
+    {
+        // Find the last user message
+        for (int i = _conversationHistory.Count - 1; i >= 0; i--)
+        {
+            if (_conversationHistory[i].Role == "user")
+            {
+                var original = _conversationHistory[i].Content ?? "";
+
+                // Strip any previously injected progress block
+                var progressStart = original.IndexOf("\n=== PROGRESS", StringComparison.Ordinal);
+                if (progressStart >= 0)
+                    original = original[..progressStart];
+
+                var sb = new StringBuilder(original);
+
+                // Append progress if we have any
+                if (_progressSummary.Length > 0)
+                {
+                    sb.AppendLine();
+                    sb.AppendLine("=== PROGRESS (already done — do NOT repeat) ===");
+                    sb.Append(_progressSummary);
+                    sb.AppendLine("=== END PROGRESS ===");
+                }
+
+                // Turn budget
+                var remaining = _maxIterations - currentIteration;
+                if (remaining <= 3)
+                    sb.Append($"\n[BUDGET: {remaining} turns left — finish NOW, build and verify]");
+                else if (remaining <= _maxIterations / 2)
+                    sb.Append($"\n[BUDGET: {remaining} turns left — be efficient]");
+
+                _conversationHistory[i].Content = sb.ToString();
+                break;
+            }
+        }
     }
 
     /// <summary>
@@ -240,25 +300,27 @@ public class AgentLoop
         if (toolCalls.Count <= 1)
         {
             foreach (var tc in toolCalls)
-            {
                 await ExecuteSingleToolCallAsync(tc, maxToolResultLength);
-            }
             return;
         }
 
         var tasks = toolCalls.Select(async tc =>
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var r = await SafeExecuteToolAsync(tc.Name, tc.Arguments);
+            var (r, wasCached) = await ExecuteWithCacheAsync(tc);
             sw.Stop();
-            return (tc, r, sw.ElapsedMilliseconds);
+            return (tc, r, sw.ElapsedMilliseconds, wasCached);
         });
 
         var results = await Task.WhenAll(tasks);
-        foreach (var (tc, r, ms) in results)
+        foreach (var (tc, r, ms, wasCached) in results)
         {
-            DianaConsole.ToolResult(tc.Name, DianaConsole.GetToolDisplayArg(tc), r.Success, r.Error, ms);
-            ToolResultRenderer.RenderDetail(tc, r);
+            var label = wasCached ? DianaConsole.GetToolDisplayArg(tc) + " [CACHED]" : DianaConsole.GetToolDisplayArg(tc);
+            DianaConsole.ToolResult(tc.Name, label, r.Success, r.Error, wasCached ? 0 : ms);
+            if (!wasCached) ToolResultRenderer.RenderDetail(tc, r);
+
+            TrackProgress(tc, r);
+
             _conversationHistory.Add(new Message
             {
                 Role = "tool",
@@ -273,7 +335,6 @@ public class AgentLoop
     {
         foreach (var tc in toolCalls)
         {
-            // Confirmation gate for dangerous tools
             if (confirmableTools.Contains(tc.Name) && !_skipConfirmations)
             {
                 var confirm = DianaConsole.ConfirmToolExecution(tc);
@@ -300,10 +361,15 @@ public class AgentLoop
     {
         var displayArg = DianaConsole.GetToolDisplayArg(tc);
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var r = await SafeExecuteToolAsync(tc.Name, tc.Arguments);
+        var (r, wasCached) = await ExecuteWithCacheAsync(tc);
         sw.Stop();
-        DianaConsole.ToolResult(tc.Name, displayArg, r.Success, r.Error, sw.ElapsedMilliseconds);
-        ToolResultRenderer.RenderDetail(tc, r);
+
+        var label = wasCached ? displayArg + " [CACHED]" : displayArg;
+        DianaConsole.ToolResult(tc.Name, label, r.Success, r.Error, wasCached ? 0 : sw.ElapsedMilliseconds);
+        if (!wasCached) ToolResultRenderer.RenderDetail(tc, r);
+
+        TrackProgress(tc, r);
+
         _conversationHistory.Add(new Message
         {
             Role = "tool",
@@ -314,8 +380,84 @@ public class AgentLoop
     }
 
     /// <summary>
+    /// Execute with cache for read-only tools. Returns cached result if same call was made before.
+    /// This is the primary anti-loop mechanism.
+    /// </summary>
+    private async Task<(ToolResult result, bool wasCached)> ExecuteWithCacheAsync(ToolCall tc)
+    {
+        if (!CacheableTools.Contains(tc.Name))
+            return (await SafeExecuteToolAsync(tc.Name, tc.Arguments), false);
+
+        var cacheKey = BuildCacheKey(tc.Name, tc.Arguments);
+
+        if (_toolCallCache.TryGetValue(cacheKey, out var cached))
+        {
+            _logger.LogInformation("Cache hit: {Tool} — skipping duplicate call", tc.Name);
+            return (new ToolResult
+            {
+                Success = true,
+                Content = $"[CACHED — already called. DO NOT call again. Proceed to write/edit code.]\n{cached}"
+            }, true);
+        }
+
+        var result = await SafeExecuteToolAsync(tc.Name, tc.Arguments);
+        if (result.Success && !string.IsNullOrEmpty(result.Content))
+            _toolCallCache[cacheKey] = result.Content;
+
+        return (result, false);
+    }
+
+    private static string BuildCacheKey(string toolName, Dictionary<string, object> args)
+    {
+        var sb = new StringBuilder(toolName);
+        foreach (var kvp in args.OrderBy(k => k.Key))
+            sb.Append('|').Append(kvp.Key).Append('=').Append(kvp.Value);
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Track what tools have done for the pinned progress summary.
+    /// </summary>
+    private void TrackProgress(ToolCall tc, ToolResult result)
+    {
+        if (!result.Success) return;
+
+        var path = tc.Arguments.TryGetValue("path", out var p) ? p?.ToString() ?? "" : "";
+
+        switch (tc.Name)
+        {
+            case "read_file" or "analyze_file":
+                if (!string.IsNullOrEmpty(path) && _filesExplored.Add(path))
+                    _progressSummary.AppendLine($"- Explored: {path}");
+                break;
+            case "write_file":
+                if (!string.IsNullOrEmpty(path) && _filesWritten.Add(path))
+                    _progressSummary.AppendLine($"- Created: {path}");
+                break;
+            case "edit_file" or "insert_at_line" or "find_and_replace" or "delete_lines" or "append_to_file":
+                if (!string.IsNullOrEmpty(path))
+                    _progressSummary.AppendLine($"- Edited: {path}");
+                break;
+            case "run_command":
+                var cmd = tc.Arguments.TryGetValue("command", out var c) ? c?.ToString() ?? "" : "";
+                if (cmd.Length > 80) cmd = cmd[..80] + "...";
+                _progressSummary.AppendLine($"- Ran: {cmd}");
+                break;
+            case "dotnet_build":
+                _progressSummary.AppendLine($"- Build: {(result.Success ? "OK" : "FAILED")}");
+                break;
+            case "dotnet_test":
+                _progressSummary.AppendLine($"- Tests: {(result.Success ? "PASSED" : "FAILED")}");
+                break;
+            case "list_directory":
+                if (!string.IsNullOrEmpty(path) && _filesExplored.Add($"dir:{path}"))
+                    _progressSummary.AppendLine($"- Listed: {path}");
+                break;
+        }
+    }
+
+    /// <summary>
     /// Streams the final LLM response token-by-token to the console.
-    /// Falls back to non-streaming if an error occurs.
     /// </summary>
     private async Task<string> StreamFinalResponseAsync(ChatRequest request)
     {
@@ -371,15 +513,18 @@ public class AgentLoop
         return fullResponse.ToString();
     }
 
-    public void ClearHistory() => _conversationHistory.Clear();
+    public void ClearHistory()
+    {
+        _conversationHistory.Clear();
+        _toolCallCache.Clear();
+        _progressSummary.Clear();
+        _filesExplored.Clear();
+        _filesWritten.Clear();
+    }
 
     /// <summary>
     /// Smart sliding window compression. Keeps last 16 messages full.
-    /// For older messages, compresses based on tool type:
-    /// - read_file: keeps first 500 chars (structure matters for context)
-    /// - write_file/edit_file: compressed to "[wrote path: OK]" (LLM already knows what it wrote)
-    /// - run_command/dotnet_build: compressed to success/fail + errors only
-    /// - assistant: trimmed to 300 chars
+    /// For older messages, compresses based on tool type.
     /// </summary>
     private void CompressHistory(int maxChars)
     {
@@ -401,22 +546,18 @@ public class AgentLoop
 
                 msg.Content = toolName switch
                 {
-                    // Keep file content preview (LLM needs to remember what it read)
                     "read_file" or "search_code" or "search_knowledge" =>
                         msg.Content.Length > 500
                             ? msg.Content[..500] + $"\n… [{msg.Content.Length - 500} chars trimmed]"
                             : msg.Content,
 
-                    // LLM already knows what it wrote — just confirm
                     "write_file" or "edit_file" or "insert_at_line" or "find_and_replace"
                         or "delete_lines" or "append_to_file" =>
                         isError ? $"[{toolName}: FAILED] {msg.Content[..Math.Min(200, msg.Content.Length)]}" : $"[{toolName}: OK]",
 
-                    // Commands: keep errors, compress success
                     "run_command" or "dotnet_build" or "dotnet_test" =>
                         isError ? $"[{toolName}: FAILED] {msg.Content[..Math.Min(300, msg.Content.Length)]}" : $"[{toolName}: OK]",
 
-                    // Everything else: moderate trim
                     _ => msg.Content.Length > 300
                         ? msg.Content[..300] + "…"
                         : msg.Content
@@ -433,21 +574,13 @@ public class AgentLoop
             _logger.LogDebug("History compressed: {OldChars} → {NewChars} chars", totalBefore, totalAfter);
     }
 
-    private static string TruncateToolResult(string content, int maxLength)
-    {
-        if (string.IsNullOrEmpty(content) || content.Length <= maxLength) return content;
-        return content[..maxLength] + $"\n... [truncated, {content.Length - maxLength} chars omitted]";
-    }
-
     private static string FormatToolContent(ToolResult r, int maxLength)
     {
         var raw = r.Success ? r.Content : $"ERROR: {r.Error ?? ""}\n{r.Content ?? ""}".Trim();
-        return TruncateToolResult(raw, maxLength);
+        if (string.IsNullOrEmpty(raw) || raw.Length <= maxLength) return raw;
+        return raw[..maxLength] + $"\n... [truncated, {raw.Length - maxLength} chars omitted — use analyze_file for structure]";
     }
 
-    /// <summary>
-    /// Executes a tool safely, catching any exceptions and returning them as error ToolResults.
-    /// </summary>
     private async Task<ToolResult> SafeExecuteToolAsync(string name, Dictionary<string, object> arguments)
     {
         try

@@ -143,6 +143,7 @@ public static class ServiceCollectionExtensions
         // File Tools
         registry.Register(new NETBrain.Tools.FileEditing.ReadFileTool(workingDirectory));
         registry.Register(new NETBrain.Tools.FileEditing.WriteFileTool(workingDirectory));
+        registry.Register(new BulkWriteTool(loggerFactory.CreateLogger<BulkWriteTool>(), workingDirectory));
         registry.Register(new NETBrain.Tools.FileEditing.ListDirectoryTool(workingDirectory));
 
         // File Editing Tools
@@ -155,6 +156,7 @@ public static class ServiceCollectionExtensions
         // Project Tools
         registry.Register(new ProjectAnalyzer(loggerFactory.CreateLogger<ProjectAnalyzer>()));
         registry.Register(new BuildTool(loggerFactory.CreateLogger<BuildTool>()));
+        registry.Register(new BuildAndFixTool(loggerFactory.CreateLogger<BuildAndFixTool>()));
         registry.Register(new DotNetTestTool(loggerFactory.CreateLogger<DotNetTestTool>()));
         registry.Register(new CodeGenerator(loggerFactory.CreateLogger<CodeGenerator>()));
         registry.Register(new AnalyzeFileTool(loggerFactory.CreateLogger<AnalyzeFileTool>(), workingDirectory));

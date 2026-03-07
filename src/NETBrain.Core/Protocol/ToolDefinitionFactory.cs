@@ -59,6 +59,33 @@ public static class ToolDefinitionFactory
     /// </summary>
     public static IReadOnlySet<string> GetConfirmableTools() => ConfirmableTools;
 
+    /// <summary>
+    /// Gets a minimal core tool set (~8 tools) plus extras triggered by task keywords.
+    /// Reduces token usage from ~3000 to ~800 tokens per turn in tool definitions alone.
+    /// </summary>
+    public static IReadOnlyList<ToolDefinition> GetSmartTools(string userInput, bool includeGitWrite = false)
+    {
+        var toolNames = new HashSet<string>(CoreToolNames, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (keyword, extras) in KeywordExtras)
+        {
+            if (userInput.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                foreach (var t in extras) toolNames.Add(t);
+        }
+
+        if (!includeGitWrite)
+            foreach (var g in GitWriteTools) toolNames.Remove(g);
+
+        return AllTools.Where(t => toolNames.Contains(t.Name)).ToList();
+    }
+
+    /// <summary>
+    /// Gets exploration-only tools (no write capabilities).
+    /// Forces analyze_file over read_file for the first turn.
+    /// </summary>
+    public static IReadOnlyList<ToolDefinition> GetExploreOnlyTools() =>
+        AllTools.Where(t => ExploreOnlyToolNames.Contains(t.Name)).ToList();
+
     // Read-only tool names (exploration/planning phases)
     private static readonly HashSet<string> ReadOnlyToolNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -76,6 +103,34 @@ public static class ToolDefinitionFactory
     private static readonly HashSet<string> GitWriteTools = new(StringComparer.OrdinalIgnoreCase)
     {
         "git_commit"
+    };
+
+    // Core tools: the minimal set for most tasks
+    private static readonly HashSet<string> CoreToolNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "analyze_file", "read_file", "write_file", "bulk_write", "edit_file",
+        "list_directory", "dotnet_build_and_fix", "run_command", "search_code"
+    };
+
+    // Explore-only: no writes, no read_file — forces analyze_file
+    private static readonly HashSet<string> ExploreOnlyToolNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "analyze_file", "list_directory", "search_code", "analyze_project"
+    };
+
+    // Extra tools added by keyword detection
+    private static readonly (string keyword, string[] tools)[] KeywordExtras =
+    {
+        ("test", new[] { "dotnet_test" }),
+        ("tests", new[] { "dotnet_test" }),
+        ("xunit", new[] { "dotnet_test" }),
+        ("nunit", new[] { "dotnet_test" }),
+        ("git", new[] { "git_status", "git_diff", "git_commit" }),
+        ("commit", new[] { "git_status", "git_diff", "git_commit" }),
+        ("web", new[] { "web_search", "web_fetch" }),
+        ("http", new[] { "web_search", "web_fetch" }),
+        ("busca", new[] { "web_search", "web_fetch" }),
+        ("index", new[] { "reindex_project", "get_index_stats" }),
     };
 
     // Tool names that can safely run in parallel (read-only)
@@ -106,6 +161,10 @@ public static class ToolDefinitionFactory
                 ("path", "string", "Path to .csproj or .sln"),
                 ("configuration", "string", "Debug or Release")),
 
+            CreateTool("dotnet_build_and_fix", "Build .NET project and auto-fix common errors (missing usings, nullable warnings). Rebuilds automatically. Use INSTEAD of dotnet_build.",
+                ("path", "string", "Path to .csproj or .sln"),
+                ("configuration", "string", "Debug or Release")),
+
             CreateTool("dotnet_test", "Run .NET tests with structured pass/fail results",
                 ("path", "string", "Path to .csproj or .sln"),
                 ("configuration", "string", "Debug or Release"),
@@ -121,6 +180,9 @@ public static class ToolDefinitionFactory
             CreateTool("write_file", "Create a new file with content",
                 ("path", "string", "Path to the file"),
                 ("content", "string", "Content to write")),
+
+            CreateTool("bulk_write", "Write multiple files at once. Use when creating 2+ files to save turns. Parameter 'files' is a JSON array: [{\"path\":\"...\",\"content\":\"...\"}]",
+                ("files", "string", "JSON array of {path, content} objects")),
 
             CreateTool("edit_file", "Edit existing file by replacing specific content",
                 ("path", "string", "Path to the file"),
